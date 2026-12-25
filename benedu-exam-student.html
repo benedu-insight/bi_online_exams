@@ -821,6 +821,10 @@
           }
         }
 
+        /* 결과 조회용 키 (이름+PIN). 이미 있으면 그대로 둠 */
+        try { await setDoc(doc(db, 'reviewKeys', await hashPin(name + '|' + pinHash)), { uid }); }
+        catch (e) { /* 이미 등록된 키 */ }
+
         currentUser = { name, uid, pinHash };
         document.getElementById('waitName').textContent = name;
 
@@ -996,7 +1000,7 @@
         /* Auto-grade MCQ */
         let correct = 0;
         questions.forEach(q => {
-          if (q.type === 'mcq' && answers[q.id] === String(q.answerIdx)) correct++;
+          if (q.type === 'mcq' && answers[q.id] === String(q.answerIdx ?? q.aswerIdx)) correct++;
         });
         const mcqTotal = questions.filter(q => q.type === 'mcq').length;
         const score    = mcqTotal > 0 ? Math.round((correct / questions.length) * 100) : null;
