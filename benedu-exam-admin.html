@@ -309,7 +309,8 @@
         <div style="font-size:13px;color:var(--text-sub);" id="loginSub">Benedu Insight Exam System</div>
       </div>
       <label class="form-label" id="labelAdminPw">Admin Password</label>
-      <input type="password" class="form-input" id="inputAdminPw" placeholder="••••••••">
+      <input type="email" class="form-input" id="inputAdminEmail" placeholder="admin e-mail" autocomplete="username" style="margin-bottom:8px;">
+      <input type="password" class="form-input" id="inputAdminPw" placeholder="••••••••" autocomplete="current-password">
       <div class="err-box" id="loginErr"></div>
       <button class="btn btn-start" style="width:100%;" onclick="doAdminLogin()">
         <span id="loginBtn">Login</span>
@@ -443,7 +444,7 @@
     import { initializeApp }      from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
     import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, getDocs }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-    import { getAuth, signInAnonymously }
+    import { getAuth, signInWithEmailAndPassword, signOut }
       from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
     const firebaseConfig = {
@@ -454,12 +455,15 @@
       messagingSenderId: "825024127174",
       appId:             "1:825024127174:web:fc6e6cef1e70f47376f7c7"
     };
-    const app  = initializeApp(firebaseConfig);
+    const app  = initializeApp(firebaseConfig, 'admin');   // 학생 화면의 익명 로그인과 분리
     const db   = getFirestore(app);
     const auth = getAuth(app);
 
-    /* ── Admin password (간단 로컬 인증) ── */
-    const ADMIN_PW = "benedu2026";
+    const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    async function sha256(t) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(t));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2,'0')).join('');
+    }
 
     /* ── i18n ── */
     const T = {
@@ -564,16 +568,41 @@
 
     /* ── LOGIN ── */
     async function doAdminLogin() {
-      const pw = document.getElementById('inputAdminPw').value;
-      const tx = T[lang];
-      if (pw !== ADMIN_PW) {
-        const err = document.getElementById('loginErr');
-        err.textContent = tx.loginErr; err.classList.add('show'); return;
+      const email = document.getElementById('inputAdminEmail').value.trim();
+      const pw    = document.getElementById('inputAdminPw').value;
+      const err   = document.getElementById('loginErr');
+      const fail  = msg => { err.textContent = msg; err.classList.add('show'); };
+      err.classList.remove('show');
+      let cred;
+      try { cred = await signInWithEmailAndPassword(auth, email, pw); }
+      catch (e) { fail(T[lang].loginErr + ' (' + e.code + ')'); return; }
+      const uid = cred.user.uid;
+      const adm = await getDoc(doc(db, 'admins', uid)).catch(() => null);
+      if (!adm || !adm.exists()) {
+        await signOut(auth);
+        fail((lang === 'ko' ? '관리자 등록이 필요합니다. Firestore admins 컬렉션에 이 문서 ID를 추가하세요: '
+                            : 'Not registered. Add this document ID to the admins collection: ') + uid);
+        return;
       }
-      await signInAnonymously(auth);
       document.getElementById('screenLogin').style.display = 'none';
       document.getElementById('screenDashboard').style.display = 'block';
+      await backfillReviewKeys();
       await loadAll();
+    }
+
+    /* 기존 응시 기록도 결과 조회 페이지에서 찾을 수 있도록 조회 키 생성 */
+    async function backfillReviewKeys() {
+      try {
+        const users = new Map((await getDocs(collection(db, 'users'))).docs.map(d => [d.id, d.data()]));
+        const res = (await getDocs(collection(db, 'results'))).docs.map(d => d.data())
+          .sort((x, y) => (x.submittedAt?.seconds || 0) - (y.submittedAt?.seconds || 0));
+        const keys = new Map();
+        for (const r of res) {
+          const u = users.get(r.uid);
+          if (u && r.name) keys.set(await sha256(r.name + '|' + u.pinHash), r.uid);
+        }
+        await Promise.all([...keys].map(([k, uid]) => setDoc(doc(db, 'reviewKeys', k), { uid })));
+      } catch (e) { console.error('reviewKeys backfill failed', e); }
     }
 
     /* ── LOAD ALL ── */
@@ -749,8 +778,8 @@
         const tagClass    = r.status === 'submitted' ? 'tag-submitted' : r.status === 'in_progress' ? 'tag-progress' : 'tag-waiting';
         const tagText     = r.status === 'submitted' ? tx.tagSubmitted : r.status === 'in_progress' ? tx.tagProgress : tx.tagWaiting;
         const uid         = r.uid || '';
-        return `<tr class="clickable-row" onclick="openDetail('${uid}')" title="${tx.clickDetail || 'Click for details'}">
-          <td><strong>${i+1}.</strong> ${r.name || '—'} <span style="font-size:11px;color:var(--text-sub);">🔍</span></td>
+        return `<tr class="clickable-row" onclick="openDetail('${esc(uid)}')" title="${tx.clickDetail || 'Click for details'}">
+          <td><strong>${i+1}.</strong> ${esc(r.name || '—')} <span style="font-size:11px;color:var(--text-sub);">🔍</span></td>
           <td><span class="score-chip ${scoreClass}">${scoreText}</span></td>
           <td style="font-family:'JetBrains Mono',monospace;font-size:12px;">${correctText}</td>
           <td style="font-family:'JetBrains Mono',monospace;font-size:12px;">${timeText}</td>
@@ -784,16 +813,16 @@
             <div class="q-body-text">${q.body}</div>
             <div class="q-answer-line">
               <span class="answer-label short-l">${tx.myAns||'답변'}</span>
-              <span class="answer-text">${userAns || (tx.noAnswer||'미입력')}</span>
+              <span class="answer-text">${userAns ? esc(userAns) : (tx.noAnswer||'미입력')}</span>
             </div>
           </div>`;
         }
-        const isCorrect = userAns === String(q.answerIdx);
+        const isCorrect = userAns === String(q.answerIdx ?? q.aswerIdx);
         const rowClass  = isCorrect ? 'correct' : 'wrong';
         const icon      = isCorrect ? '✅' : '❌';
         const userIdx   = userAns !== undefined ? parseInt(userAns) : -1;
         const userText  = userIdx >= 0 && q.choices ? `${letters[userIdx]} ${q.choices[userIdx]}` : (tx.noAnswer||'미선택');
-        const corrText  = q.choices ? `${letters[q.answerIdx]} ${q.choices[q.answerIdx]}` : '—';
+        const corrText  = q.choices ? `${letters[q.answerIdx ?? q.aswerIdx]} ${q.choices[q.answerIdx ?? q.aswerIdx]}` : '—';
         return `<div class="q-detail-row ${rowClass}">
           <div class="q-detail-header">
             <span class="q-num-badge">Q${qi+1}</span>
@@ -839,7 +868,7 @@
       const mcqQ = questions.filter(q => q.type === 'mcq');
       const bars = mcqQ.map((q, qi) => {
         const total   = submitted.length;
-        const wrong   = submitted.filter(r => r.answers && r.answers[q.id] !== String(q.answerIdx)).length;
+        const wrong   = submitted.filter(r => r.answers && r.answers[q.id] !== String(q.answerIdx ?? q.aswerIdx)).length;
         const wrongPct = Math.round((wrong / total) * 100);
         const label   = `Q${questions.indexOf(q)+1}`;
         return { label, wrongPct, body: q.body };
